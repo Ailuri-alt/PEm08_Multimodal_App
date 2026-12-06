@@ -1,19 +1,17 @@
 """
 Сервис для парсинга веб-страниц через Selenium Chrome
 """
-import base64
 import asyncio
 import time
 import logging
-from typing import Optional, Tuple
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Optional
 
 from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
 from selenium.webdriver.chrome.options import Options
-from selenium.webdriver.common.by import By
 from selenium.webdriver.support.ui import WebDriverWait
-from selenium.webdriver.support import expected_conditions as EC
 from selenium.common.exceptions import TimeoutException, WebDriverException
 from webdriver_manager.chrome import ChromeDriverManager
 
@@ -23,6 +21,41 @@ from backend.config import settings
 logger = logging.getLogger("competitor_monitor.parser")
 
 
+MAX_PAGE_TEXT_CHARS = 32_000
+
+READ_PAGE = """
+const main = Array.from(document.querySelectorAll('main, [role="main"], article'))
+    .find(element => element.getClientRects().length) || document.body;
+const text = main?.innerText?.trim();
+if (!text) return null;
+
+const heading = main.querySelector('h1') || document.querySelector('h1');
+const firstParagraph = Array.from(main.querySelectorAll('p'))
+    .filter(element => element.getClientRects().length)
+    .map(element => element.innerText.trim())
+    .find(paragraph => paragraph.length > 50);
+return {
+    title: document.title.trim() || null,
+    h1: heading?.innerText?.trim() || null,
+    firstParagraph: firstParagraph || null,
+    text
+};
+"""
+
+
+@dataclass
+class ParsedPage:
+    """Результат работы браузера, включая входные данные для Gemini."""
+
+    url: Optional[str] = None
+    title: Optional[str] = None
+    h1: Optional[str] = None
+    first_paragraph: Optional[str] = None
+    page_text: str = ""
+    screenshot_bytes: Optional[bytes] = None
+    error: Optional[str] = None
+
+
 class ParserService:
     """Парсинг веб-страниц через Chrome с созданием скриншота"""
     
@@ -30,7 +63,6 @@ class ParserService:
         logger.info("=" * 50)
         logger.info("Инициализация Parser сервиса")
         logger.info(f"  Timeout: {settings.parser_timeout} сек")
-        logger.info(f"  User-Agent: {settings.parser_user_agent[:50]}...")
         
         self.timeout = settings.parser_timeout
         self._executor = ThreadPoolExecutor(max_workers=2)
@@ -44,15 +76,14 @@ class ParserService:
         start_time = time.time()
         
         options = Options()
+        options.page_load_strategy = "eager"
         options.add_argument('--headless=new')
         options.add_argument('--no-sandbox')
         options.add_argument('--disable-dev-shm-usage')
         options.add_argument('--disable-gpu')
         options.add_argument('--window-size=1920,1080')
-        options.add_argument(f'--user-agent={settings.parser_user_agent}')
-        options.add_argument('--disable-blink-features=AutomationControlled')
-        options.add_experimental_option('excludeSwitches', ['enable-automation'])
-        options.add_experimental_option('useAutomationExtension', False)
+        if settings.parser_user_agent:
+            options.add_argument(f"--user-agent={settings.parser_user_agent}")
         
         logger.debug("  Опции Chrome настроены")
         logger.info("  📥 Загрузка ChromeDriver...")
@@ -66,144 +97,124 @@ class ParserService:
         
         return driver
     
-    def _parse_sync(self, url: str) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[bytes], Optional[str]]:
-        """
-        Синхронный парсинг URL (выполняется в отдельном потоке)
-        """
-        logger.info("=" * 50)
-        logger.info(f"🔍 ПАРСИНГ САЙТА: {url}")
-        
+    def _wait_for_page(self, driver: webdriver.Chrome) -> dict:
+        latest = None
+        stable_since = 0.0
+
+        def content_ready(browser):
+            nonlocal latest, stable_since
+            snapshot = browser.execute_script(READ_PAGE)
+            if not snapshot:
+                return False
+
+            now = time.monotonic()
+            if latest is None or snapshot["text"] != latest["text"]:
+                stable_since = now
+            latest = snapshot
+            return snapshot if now - stable_since >= min(2, self.timeout / 2) else False
+
+        try:
+            return WebDriverWait(driver, self.timeout).until(content_ready)
+        except TimeoutException:
+            if latest:
+                return latest
+            raise
+
+    def _parse_sync(self, url: str) -> ParsedPage:
+        """Прочитать видимое содержимое страницы и получить скриншот."""
+        logger.info("Парсинг страницы: %s", url)
+        started = time.monotonic()
         driver = None
-        total_start = time.time()
-        
+
         try:
             driver = self._create_driver()
             driver.set_page_load_timeout(self.timeout)
-            
-            # Переходим на страницу
-            logger.info(f"  📄 Загрузка страницы...")
-            page_start = time.time()
             driver.get(url)
-            page_elapsed = time.time() - page_start
-            logger.info(f"  ✓ Страница загружена за {page_elapsed:.2f} сек")
-            
-            # Ждём загрузки body
-            logger.info("  ⏳ Ожидание body элемента...")
-            WebDriverWait(driver, self.timeout).until(
-                EC.presence_of_element_located((By.TAG_NAME, "body"))
+
+            status = driver.execute_script(
+                "return performance.getEntriesByType('navigation')[0]?.responseStatus || 0;"
             )
-            logger.info("  ✓ Body элемент найден")
-            
-            # Даём странице время на загрузку динамического контента
-            logger.info("  ⏳ Ожидание динамического контента (2 сек)...")
-            time.sleep(2)
-            
-            # Извлекаем title
-            title = driver.title
-            logger.info(f"  📌 Title: {title[:60] if title else 'N/A'}...")
-            
-            # Извлекаем h1
-            h1 = None
+            if status >= 400:
+                return ParsedPage(error=f"Сайт вернул HTTP {status}.")
+
+            data = self._wait_for_page(driver)
+            title = data["title"]
+            h1 = data["h1"]
+            headings = {heading.casefold() for heading in (title, h1) if heading}
+            blocked_headings = {
+                "access denied", "attention required!", "just a moment...",
+                "checking your browser", "проверка безопасности", "доступ запрещён",
+            }
+            if headings & blocked_headings:
+                return ParsedPage(error="Сайт показал страницу ограничения доступа.")
+
+            lines = []
+            length = 0
+            for raw_line in data["text"].splitlines():
+                cells = [" ".join(cell.split()) for cell in raw_line.split("\t")]
+                if not any(cells):
+                    continue
+                line = " | ".join(cells)
+                if lines and line == lines[-1]:
+                    continue
+                if length + len(line) + 1 > MAX_PAGE_TEXT_CHARS:
+                    break
+                lines.append(line)
+                length += len(line) + 1
+
+            # На страницах с одним длинным блоком сохраняем начало видимого текста.
+            page_text = "\n".join(lines) or data["text"][:MAX_PAGE_TEXT_CHARS]
+            screenshot_bytes = None
             try:
-                h1_element = driver.find_element(By.TAG_NAME, 'h1')
-                h1 = h1_element.text.strip() if h1_element.text else None
-                logger.info(f"  📌 H1: {h1[:60] if h1 else 'N/A'}...")
-            except Exception as e:
-                logger.debug(f"  H1 не найден: {e}")
-            
-            # Извлекаем первый абзац
-            first_paragraph = None
-            try:
-                paragraphs = driver.find_elements(By.TAG_NAME, 'p')
-                logger.debug(f"  Найдено абзацев: {len(paragraphs)}")
-                for i, p in enumerate(paragraphs):
-                    text = p.text.strip() if p.text else ""
-                    if len(text) > 50:
-                        first_paragraph = text[:500]
-                        logger.info(f"  📌 Первый абзац (p[{i}]): {first_paragraph[:60]}...")
-                        break
-            except Exception as e:
-                logger.debug(f"  Абзацы не найдены: {e}")
-            
-            # Делаем скриншот
-            logger.info("  📸 Создание скриншота...")
-            screenshot_start = time.time()
-            screenshot_bytes = driver.get_screenshot_as_png()
-            screenshot_elapsed = time.time() - screenshot_start
-            screenshot_size_kb = len(screenshot_bytes) / 1024
-            logger.info(f"  ✓ Скриншот создан за {screenshot_elapsed:.2f} сек ({screenshot_size_kb:.1f} KB)")
-            
-            total_elapsed = time.time() - total_start
-            logger.info(f"  ✅ ПАРСИНГ ЗАВЕРШЁН за {total_elapsed:.2f} сек")
-            logger.info("=" * 50)
-            
-            return title, h1, first_paragraph, screenshot_bytes, None
-            
+                screenshot_bytes = driver.get_screenshot_as_png()
+            except WebDriverException:
+                logger.warning("Скриншот недоступен. Продолжаем анализ по тексту.")
+
+            logger.info(
+                "Страница прочитана за %.2f сек, текст: %s символов, скриншот: %s",
+                time.monotonic() - started, len(page_text), bool(screenshot_bytes),
+            )
+            return ParsedPage(
+                url=driver.current_url,
+                title=title,
+                h1=h1,
+                first_paragraph=data["firstParagraph"],
+                page_text=page_text,
+                screenshot_bytes=screenshot_bytes,
+            )
         except TimeoutException:
-            total_elapsed = time.time() - total_start
-            logger.error(f"  ✗ TIMEOUT за {total_elapsed:.2f} сек")
-            logger.error("=" * 50)
-            return None, None, None, None, "Превышено время ожидания загрузки страницы"
-            
-        except WebDriverException as e:
-            total_elapsed = time.time() - total_start
-            error_msg = str(e)
-            logger.error(f"  ✗ WebDriver ошибка за {total_elapsed:.2f} сек")
-            logger.error(f"  Детали: {error_msg[:200]}")
-            logger.error("=" * 50)
-            
-            if 'net::ERR_NAME_NOT_RESOLVED' in error_msg:
-                return None, None, None, None, "Не удалось найти сайт по указанному адресу"
-            elif 'net::ERR_CONNECTION_REFUSED' in error_msg:
-                return None, None, None, None, "Соединение отклонено сервером"
-            elif 'net::ERR_CONNECTION_TIMED_OUT' in error_msg:
-                return None, None, None, None, "Превышено время ожидания соединения"
-            else:
-                return None, None, None, None, f"Ошибка браузера: {error_msg[:200]}"
-                
-        except Exception as e:
-            total_elapsed = time.time() - total_start
-            logger.error(f"  ✗ Неизвестная ошибка за {total_elapsed:.2f} сек: {e}")
-            logger.error("=" * 50)
-            return None, None, None, None, f"Ошибка при загрузке страницы: {str(e)[:200]}"
-            
+            logger.warning("Истекло время ожидания страницы: %s", url)
+            return ParsedPage(error="Превышено время ожидания загрузки страницы.")
+        except WebDriverException as exc:
+            details = exc.msg or ""
+            logger.warning("Ошибка Chrome при загрузке %s: %s", url, details[:200])
+            for code, message in (
+                ("ERR_NAME_NOT_RESOLVED", "Не удалось найти сайт по указанному адресу."),
+                ("ERR_CONNECTION_REFUSED", "Сайт отклонил соединение."),
+                ("ERR_CONNECTION_TIMED_OUT", "Превышено время ожидания соединения."),
+            ):
+                if code in details:
+                    return ParsedPage(error=message)
+            return ParsedPage(error=f"Ошибка браузера: {details[:200]}")
+        except Exception as exc:
+            logger.exception("Не удалось получить содержимое страницы: %s", url)
+            return ParsedPage(error=f"Ошибка при загрузке страницы: {str(exc)[:200]}")
         finally:
             if driver:
                 try:
-                    logger.debug("  Закрытие драйвера...")
                     driver.quit()
-                    logger.debug("  ✓ Драйвер закрыт")
-                except Exception as e:
-                    logger.warning(f"  Ошибка при закрытии драйвера: {e}")
-    
-    async def parse_url(self, url: str) -> Tuple[Optional[str], Optional[str], Optional[str], Optional[bytes], Optional[str]]:
-        """
-        Асинхронный парсинг URL через Chrome
-        """
-        # Добавляем протокол если его нет
-        original_url = url
-        if not url.startswith(('http://', 'https://')):
-            url = 'https://' + url
-            logger.info(f"  URL дополнен протоколом: {original_url} -> {url}")
-        
-        logger.info(f"🚀 Запуск асинхронного парсинга: {url}")
-        
-        # Запускаем синхронный парсинг в отдельном потоке
-        loop = asyncio.get_event_loop()
-        result = await loop.run_in_executor(
-            self._executor,
-            self._parse_sync,
-            url
-        )
-        
-        return result
-    
-    def screenshot_to_base64(self, screenshot_bytes: bytes) -> str:
-        """Конвертировать скриншот в base64"""
-        base64_str = base64.b64encode(screenshot_bytes).decode('utf-8')
-        logger.debug(f"Скриншот конвертирован в base64: {len(base64_str)} символов")
-        return base64_str
-    
+                except Exception as exc:
+                    logger.warning("Ошибка при закрытии Chrome: %s", exc)
+
+    async def parse_url(self, url: str) -> ParsedPage:
+        """Получить страницу через Chrome в потоке Selenium."""
+        url = url.strip()
+        if not url.startswith(("http://", "https://")):
+            url = "https://" + url
+
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._executor, self._parse_sync, url)
+
     async def close(self):
         """Закрыть executor"""
         logger.info("Закрытие Parser сервиса...")

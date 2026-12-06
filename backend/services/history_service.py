@@ -5,11 +5,10 @@ import json
 import uuid
 import logging
 from datetime import datetime
-from pathlib import Path
-from typing import List
+from typing import List, Optional
 
-from backend.config import settings
-from backend.models.schemas import HistoryItem
+from backend.config import PROJECT_ROOT, settings
+from backend.models.schemas import AIAutomationAnalysis, HistoryItem
 
 # Логгер для сервиса
 logger = logging.getLogger("competitor_monitor.history")
@@ -22,7 +21,7 @@ class HistoryService:
         logger.info("=" * 50)
         logger.info("Инициализация History сервиса")
         
-        self.history_file = Path(settings.history_file)
+        self.history_file = PROJECT_ROOT / settings.history_file
         self.max_items = settings.max_history_items
         
         logger.info(f"  Файл истории: {self.history_file}")
@@ -72,7 +71,10 @@ class HistoryService:
         self,
         request_type: str,
         request_summary: str,
-        response_summary: str
+        response_summary: str,
+        *,
+        url: Optional[str] = None,
+        ai_automation: Optional[AIAutomationAnalysis] = None,
     ) -> HistoryItem:
         """Добавить запись в историю"""
         logger.info(f"📝 Добавление записи в историю")
@@ -89,6 +91,10 @@ class HistoryService:
             "request_summary": request_summary[:200],
             "response_summary": response_summary[:500]
         }
+        if url is not None:
+            item["url"] = url
+        if ai_automation is not None:
+            item["ai_automation"] = ai_automation.model_dump(mode="json")
         
         # Добавляем в начало
         history.insert(0, item)

@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual env
+.venv/
+venv/
+ENV/
+env/
+
+# IDE
+.idea/
+.vscode/
+
+# Builds / binaries
+dist/
+build/
+*.exe
+
+# OS junk
+.DS_Store
+Thumbs.db
+
+# Secrets and runtime data
+.env
+.env.*
+!.env.example
+/history.json
+/backend/history.json
+
+# Local notes and source archive
+/docs/
+/pem08-master.zip
+
+# Generated PyInstaller spec
+/desktop/CompetitorMonitor.spec

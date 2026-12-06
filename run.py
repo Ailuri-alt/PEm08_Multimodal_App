@@ -3,7 +3,7 @@
 """
 import uvicorn
 import logging
-from backend.config import settings, logger
+from backend.config import settings
 
 # Настраиваем уровень логирования
 logging.getLogger("competitor_monitor").setLevel(logging.INFO)
@@ -18,9 +18,9 @@ if __name__ == "__main__":
     print(f"📚 Документация:   http://localhost:{settings.api_port}/docs")
     print(f"📖 ReDoc:          http://localhost:{settings.api_port}/redoc")
     print()
-    print(f"🤖 Модель текста:  {settings.openai_model}")
-    print(f"👁️ Модель vision:  {settings.openai_vision_model}")
-    print(f"🔑 API ключ:       {'✓ Настроен' if settings.proxy_api_key else '✗ НЕ ЗАДАН!'}")
+    print(f"🤖 Модель текста:  {settings.gemini_text_model}")
+    print(f"👁️ Модель vision:  {settings.gemini_vision_model}")
+    print(f"🔑 API ключ:       {'✓ Настроен' if settings.gemini_free_api_key else '✗ НЕ ЗАДАН!'}")
     print()
     print("-" * 60)
     print("Логи запросов будут отображаться ниже...")

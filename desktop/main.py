@@ -136,6 +136,7 @@ class ResultBlock(QFrame):
         
         for item in items:
             item_label = QLabel(f"{icon} {item}")
+            item_label.setTextFormat(Qt.TextFormat.PlainText)
             item_label.setWordWrap(True)
             item_label.setStyleSheet("color: #94a3b8; margin-left: 8px; line-height: 1.5;")
             layout.addWidget(item_label)
@@ -584,9 +585,83 @@ class MainWindow(QMainWindow):
                 block = ResultBlock("📋 Рекомендации", analysis["recommendations"])
                 self.results_layout.addWidget(block)
         
+        profile = analysis.get("ai_automation")
+        if profile:
+            self.show_ai_automation(profile)
+
         self.results_layout.addStretch()
         self.results_scroll.show()
     
+    def show_ai_automation(self, profile: dict):
+        """Отображение профиля AI-автоматизации в любом виде анализа."""
+        clarity = profile["offer_clarity_score"]
+        score = clarity["score"]
+        score_text = f"{score}/10" if score is not None else "Недостаточно данных для оценки"
+
+        def detail(label, value):
+            return f"{label}: {value}" if value else ""
+
+        def row(*values):
+            return " · ".join(filter(None, values))
+
+        case_types = {
+            "case_description": "Описание кейса",
+            "demo": "Демонстрация",
+            "estimate": "Расчёт",
+            "reported_measurement": "Заявленное измерение",
+        }
+        scenarios = [
+            row(
+                item["process"], detail("Вход", item["input"]), detail("Роль ИИ", item["ai_role"]),
+                detail("Интеграции", ", ".join(item["integrations"])), detail("Результат", item["output"]),
+            )
+            for item in profile["use_cases"]
+        ]
+        terms = [
+            row(
+                item["service"], detail("Цена", self.format_automation_price(item["price"])),
+                detail("Срок", item["timeline"]), detail("Пилот", item["pilot"]),
+                detail("Сопровождение", item["support"]), detail("Источник", item["source"]),
+            )
+            for item in profile["commercial_terms"]
+        ]
+        evidence = [
+            row(
+                f"{case_types[item['type']]}: {item['claim']}", detail("Источник", item["source"]),
+                detail("Метод измерения", item["measurement_method"]),
+            )
+            for item in profile["case_evidence"]
+        ]
+        for title, items in (
+            ("AI-автоматизация · Конкретность предложения", [score_text, clarity["reason"]]),
+            ("Сценарии автоматизации", scenarios),
+            ("Условия внедрения", terms),
+            ("Доказательства и расчёты", evidence),
+            ("Вопросы для проверки", profile["questions_to_verify"]),
+        ):
+            if items:
+                self.results_layout.addWidget(ResultBlock(title, items))
+
+    @staticmethod
+    def format_automation_price(price):
+        if price is None:
+            return ""
+
+        def display_amount(value):
+            return f"{value:,.12g}".replace(",", " ").replace(".", ",")
+
+        amount = display_amount(price["amount"])
+        if price["type"] == "range" and price["amount_to"] is not None:
+            amount += f"–{display_amount(price['amount_to'])}"
+
+        prefix = {"from": "от", "average": "средний чек"}.get(price["type"])
+        currency = "₽" if price["currency"] == "RUB" else price["currency"]
+        periods = {"one_time": "разово", "hour": "за час", "month": "в месяц", "year": "в год"}
+        period = price["billing_period"]
+        if period is None and price["type"] == "hourly":
+            period = "hour"
+        return " ".join(filter(None, (prefix, amount, currency, periods.get(period))))
+
     def show_error(self, message: str):
         """Показать сообщение об ошибке"""
         QMessageBox.critical(self, "Ошибка", message)

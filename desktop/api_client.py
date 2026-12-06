@@ -2,8 +2,17 @@
 API клиент для связи с backend
 """
 import requests
-from typing import Optional, Dict, Any
-import base64
+from pathlib import Path
+from typing import Any, BinaryIO, Dict, Union
+
+
+IMAGE_MIME_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+}
 
 
 class APIClient:
@@ -50,9 +59,8 @@ class APIClient:
     def analyze_image(self, image_path: str) -> Dict[str, Any]:
         """Анализ изображения конкурента"""
         try:
-            with open(image_path, 'rb') as f:
-                files = {'file': (image_path.split('/')[-1], f, 'image/jpeg')}
-                return self._request("POST", "/analyze_image", files=files)
+            with open(image_path, "rb") as file:
+                return self._upload_image(image_path, file)
         except FileNotFoundError:
             return {"success": False, "error": "Файл не найден"}
         except Exception as e:
@@ -60,7 +68,12 @@ class APIClient:
     
     def analyze_image_bytes(self, image_bytes: bytes, filename: str = "image.jpg") -> Dict[str, Any]:
         """Анализ изображения из bytes"""
-        files = {'file': (filename, image_bytes, 'image/jpeg')}
+        return self._upload_image(filename, image_bytes)
+
+    def _upload_image(self, filename: str, image: Union[bytes, BinaryIO]) -> Dict[str, Any]:
+        path = Path(filename)
+        mime_type = IMAGE_MIME_TYPES.get(path.suffix.lower(), "application/octet-stream")
+        files = {"file": (path.name, image, mime_type)}
         return self._request("POST", "/analyze_image", files=files)
     
     def parse_demo(self, url: str) -> Dict[str, Any]:

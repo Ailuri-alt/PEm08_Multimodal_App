@@ -5,6 +5,7 @@ import os
 import sys
 import subprocess
 import shutil
+from io import TextIOWrapper
 from pathlib import Path
 
 
@@ -15,7 +16,7 @@ def build_exe():
     print("=" * 60)
     
     # Текущая директория
-    current_dir = Path(__file__).parent
+    current_dir = Path(__file__).resolve().parent
     
     # Проверяем наличие PyInstaller
     print("\n📦 Проверка PyInstaller...")
@@ -32,7 +33,7 @@ def build_exe():
     
     # Параметры PyInstaller
     pyinstaller_args = [
-        "pyinstaller",
+        sys.executable, "-m", "PyInstaller",
         "--name", app_name,
         "--onefile",           # Один .exe файл
         "--windowed",          # Без консоли
@@ -78,6 +79,7 @@ def build_exe():
             print(f"   2. Запустите {app_name}.exe")
         else:
             print("\n❌ Ошибка: .exe файл не найден")
+            sys.exit(1)
     else:
         print("\n❌ Ошибка сборки")
         sys.exit(1)
@@ -85,7 +87,7 @@ def build_exe():
 
 def clean():
     """Очистить артефакты сборки"""
-    current_dir = Path(__file__).parent
+    current_dir = Path(__file__).resolve().parent
     
     dirs_to_remove = ["build", "dist", "__pycache__"]
     files_to_remove = ["*.spec"]
@@ -107,6 +109,9 @@ def clean():
 
 
 if __name__ == "__main__":
+    if isinstance(sys.stdout, TextIOWrapper):
+        sys.stdout.reconfigure(errors="replace")
+
     if len(sys.argv) > 1 and sys.argv[1] == "clean":
         clean()
     else:

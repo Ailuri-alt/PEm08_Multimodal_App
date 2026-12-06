@@ -164,6 +164,7 @@ const ui = {
                     <p>${analysis.summary}</p>
                 </div>
             ` : ''}
+            ${this.renderAIAutomation(analysis.ai_automation)}
         `;
     },
     
@@ -201,6 +202,7 @@ const ui = {
             
             ${this.renderResultBlock('Маркетинговые инсайты', analysis.marketing_insights, 'insights')}
             ${this.renderResultBlock('Рекомендации', analysis.recommendations, 'recommendations')}
+            ${this.renderAIAutomation(analysis.ai_automation)}
         `;
     },
     
@@ -226,9 +228,64 @@ const ui = {
         `;
     },
     
+    renderAIAutomation(profile) {
+        if (!profile) return '';
+
+        const clarity = profile.offer_clarity_score;
+        const score = clarity.score === null ? 'Недостаточно данных для оценки' : `${clarity.score}/10`;
+        const details = (label, value) => value ? `${label}: ${value}` : '';
+        const formatRow = (...values) => values.filter(Boolean).join(' · ');
+        const caseTypes = {
+            case_description: 'Описание кейса',
+            demo: 'Демонстрация',
+            estimate: 'Расчёт',
+            reported_measurement: 'Заявленное измерение'
+        };
+
+        const scenarios = profile.use_cases.map(item => formatRow(
+            item.process, details('Вход', item.input), details('Роль ИИ', item.ai_role),
+            details('Интеграции', item.integrations.join(', ')), details('Результат', item.output)
+        ));
+        const terms = profile.commercial_terms.map(item => formatRow(
+            item.service, details('Цена', this.formatAutomationPrice(item.price)),
+            details('Срок', item.timeline), details('Пилот', item.pilot),
+            details('Сопровождение', item.support), details('Источник', item.source)
+        ));
+        const evidence = profile.case_evidence.map(item => formatRow(
+            `${caseTypes[item.type]}: ${item.claim}`, details('Источник', item.source),
+            details('Метод измерения', item.measurement_method)
+        ));
+
+        return `
+            <section aria-label="Профиль AI-автоматизации">
+                ${this.renderResultBlock('AI-автоматизация · Конкретность предложения', [score, clarity.reason], 'insights')}
+                ${this.renderResultBlock('Сценарии автоматизации', scenarios, 'insights')}
+                ${this.renderResultBlock('Условия внедрения', terms, 'insights')}
+                ${this.renderResultBlock('Доказательства и расчёты', evidence, 'insights')}
+                ${this.renderResultBlock('Вопросы для проверки', profile.questions_to_verify, 'recommendations')}
+            </section>
+        `;
+    },
+
+    formatAutomationPrice(price) {
+        if (!price) return '';
+
+        const formatter = new Intl.NumberFormat('ru-RU', {maximumSignificantDigits: 12});
+        const start = formatter.format(price.amount);
+        const amount = price.type === 'range' && price.amount_to !== null
+            ? `${start}–${formatter.format(price.amount_to)}`
+            : start;
+        const prefix = {from: 'от', average: 'средний чек'}[price.type];
+        const currency = price.currency === 'RUB' ? '₽' : price.currency;
+        const periods = {one_time: 'разово', hour: 'за час', month: 'в месяц', year: 'в год'};
+        const period = price.billing_period || (price.type === 'hourly' ? 'hour' : null);
+        return [prefix, amount, currency, periods[period]].filter(Boolean).join(' ');
+    },
+
     renderResultBlock(title, items, type) {
         if (!items || items.length === 0) return '';
-        
+
+        const escapeHtml = item => String(item).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
         const icons = {
             strengths: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
             weaknesses: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
@@ -246,7 +303,7 @@ const ui = {
                     ${title}
                 </h3>
                 <ul>
-                    ${items.map(item => `<li>${item}</li>`).join('')}
+                    ${items.map(item => `<li>${escapeHtml(item)}</li>`).join('')}
                 </ul>
             </div>
         `;

@@ -7,6 +7,8 @@
 3. [Примеры запросов](#примеры-запросов)
 4. [Мультимодальные функции](#мультимодальные-функции)
 5. [Модели данных](#модели-данных)
+6. [Коды ошибок](#коды-ошибок)
+7. [Конфигурация](#конфигурация)
 
 ---
 
@@ -26,7 +28,8 @@ competitor-monitor/
 │   │
 │   └── services/                # Бизнес-логика
 │       ├── __init__.py
-│       ├── openai_service.py    # Интеграция с OpenAI
+│       ├── gemini_service.py    # Интеграция с Gemini
+│       ├── openai_service.py    # Историческая реализация
 │       ├── parser_service.py    # Парсинг веб-страниц
 │       └── history_service.py   # Управление историей
 │
@@ -35,6 +38,8 @@ competitor-monitor/
 │   ├── styles.css               # CSS стили
 │   └── app.js                   # JavaScript приложение
 │
+├── desktop/                     # Клиент PyQt6 и сборка Windows
+├── run.py                       # Штатный запуск FastAPI
 ├── requirements.txt             # Python зависимости
 ├── env.example.txt              # Пример переменных окружения
 ├── history.json                 # Файл истории запросов
@@ -49,7 +54,7 @@ competitor-monitor/
 ### Базовый URL
 
 ```
-http://localhost:8000
+http://127.0.0.1:8000
 ```
 
 ### Эндпоинты
@@ -65,47 +70,69 @@ http://localhost:8000
 | GET | `/health` | Проверка работоспособности |
 | GET | `/docs` | Swagger UI документация |
 | GET | `/redoc` | ReDoc документация |
+| GET | `/openapi.json` | Машиночитаемая схема API |
 
 ---
 
 ## Примеры запросов
 
+Примеры команд даны для Bash. В Windows те же запросы можно отправить из [Swagger](http://127.0.0.1:8000/docs). JSON ниже показывает структуру ответа, а содержание анализа зависит от входных данных.
+
 ### 1. Анализ текста (`POST /analyze_text`)
 
-**Запрос:**
 ```bash
-curl -X POST "http://localhost:8000/analyze_text" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text": "Наша компания предлагает уникальные решения для бизнеса. Мы работаем на рынке 10 лет и обслуживаем более 1000 клиентов. Наши преимущества: быстрая доставка, гарантия качества, индивидуальный подход к каждому клиенту."
-  }'
+curl --json '{"text":"ИИ классифицирует заявки с сайта по теме и создаёт карточки в CRM. Пилот занимает две недели."}' \
+  http://127.0.0.1:8000/analyze_text
 ```
 
-**Ответ:**
 ```json
 {
   "success": true,
   "analysis": {
     "strengths": [
-      "Долгий опыт работы на рынке (10 лет)",
-      "Большая клиентская база (1000+ клиентов)",
-      "Комплексный подход к обслуживанию"
+      "Понятен путь заявки от сайта до CRM"
     ],
     "weaknesses": [
-      "Отсутствие конкретных цен",
-      "Нет упоминания о технологиях",
-      "Общие формулировки без специфики"
+      "Цена пилота не указана"
     ],
     "unique_offers": [
-      "Индивидуальный подход к каждому клиенту",
-      "Гарантия качества"
+      "Классификация заявок перед передачей в CRM"
     ],
     "recommendations": [
-      "Добавить конкретные цифры и кейсы",
-      "Указать уникальные технологические преимущества",
-      "Включить отзывы клиентов"
+      "Добавить критерии приёмки пилота"
     ],
-    "summary": "Компания позиционирует себя как надёжного партнёра с опытом, но маркетинговые материалы требуют конкретизации для повышения конверсии."
+    "summary": "Предложен двухнедельный пилот обработки заявок.",
+    "ai_automation": {
+      "offer_clarity_score": {
+        "score": 8,
+        "reason": "Указаны процесс, входные данные, роль ИИ, CRM и срок пилота."
+      },
+      "use_cases": [
+        {
+          "process": "Обработка заявок",
+          "input": "Сообщения с сайта",
+          "ai_role": "Классифицирует обращения по теме",
+          "integrations": [
+            "CRM"
+          ],
+          "output": "Карточки заявок с темой"
+        }
+      ],
+      "commercial_terms": [
+        {
+          "service": "Пилот",
+          "price": null,
+          "timeline": "2 недели",
+          "pilot": "Классификация заявок и передача в CRM",
+          "support": null,
+          "source": "Описание предложения"
+        }
+      ],
+      "case_evidence": [],
+      "questions_to_verify": [
+        "Как проверяется точность классификации?"
+      ]
+    }
   },
   "error": null
 }
@@ -113,30 +140,33 @@ curl -X POST "http://localhost:8000/analyze_text" \
 
 ### 2. Анализ изображения (`POST /analyze_image`)
 
-**Запрос:**
 ```bash
-curl -X POST "http://localhost:8000/analyze_image" \
-  -F "file=@banner.jpg"
+curl -F 'file=@banner.jpg;type=image/jpeg' http://127.0.0.1:8000/analyze_image
 ```
 
-**Ответ:**
 ```json
 {
   "success": true,
   "analysis": {
-    "description": "Рекламный баннер с изображением продукта на синем градиентном фоне. Крупный заголовок белым шрифтом, кнопка CTA оранжевого цвета.",
+    "description": "Баннер с акцией для магазина",
     "marketing_insights": [
-      "Чёткая визуальная иерархия привлекает внимание",
-      "Контрастная цветовая схема выделяет CTA",
-      "Минималистичный дизайн не перегружает восприятие"
+      "Цена выделена цветом"
     ],
     "visual_style_score": 7,
-    "visual_style_analysis": "Современный корпоративный стиль с хорошим балансом элементов. Типографика читабельна, но можно улучшить отступы.",
+    "visual_style_analysis": "У цены и заголовка понятная визуальная иерархия.",
     "recommendations": [
-      "Добавить социальное доказательство (отзывы, рейтинги)",
-      "Увеличить размер CTA кнопки",
-      "Рассмотреть A/B тестирование цветов"
-    ]
+      "Подписать условия акции рядом с ценой"
+    ],
+    "ai_automation": {
+      "offer_clarity_score": {
+        "score": null,
+        "reason": "В баннере нет предложения AI-автоматизации."
+      },
+      "use_cases": [],
+      "commercial_terms": [],
+      "case_evidence": [],
+      "questions_to_verify": []
+    }
   },
   "error": null
 }
@@ -144,31 +174,38 @@ curl -X POST "http://localhost:8000/analyze_image" \
 
 ### 3. Парсинг сайта (`POST /parse_demo`)
 
-**Запрос:**
 ```bash
-curl -X POST "http://localhost:8000/parse_demo" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "url": "example.com"
-  }'
+curl --json '{"url":"example.com"}' http://127.0.0.1:8000/parse_demo
 ```
 
-**Ответ:**
 ```json
 {
   "success": true,
   "data": {
-    "url": "https://example.com",
+    "url": "https://example.com/",
     "title": "Example Domain",
     "h1": "Example Domain",
-    "first_paragraph": "This domain is for use in illustrative examples in documents.",
+    "first_paragraph": null,
     "analysis": {
-      "strengths": ["..."],
-      "weaknesses": ["..."],
-      "unique_offers": ["..."],
-      "recommendations": ["..."],
-      "summary": "..."
-    }
+      "strengths": [
+        "Ясный заголовок страницы"
+      ],
+      "weaknesses": [],
+      "unique_offers": [],
+      "recommendations": [],
+      "summary": "Страница содержит справочную информацию.",
+      "ai_automation": {
+        "offer_clarity_score": {
+          "score": null,
+          "reason": "В материале нет описания услуг по AI-автоматизации."
+        },
+        "use_cases": [],
+        "commercial_terms": [],
+        "case_evidence": [],
+        "questions_to_verify": []
+      }
+    },
+    "error": null
   },
   "error": null
 }
@@ -176,35 +213,44 @@ curl -X POST "http://localhost:8000/parse_demo" \
 
 ### 4. Получение истории (`GET /history`)
 
-**Запрос:**
 ```bash
-curl -X GET "http://localhost:8000/history"
+curl http://127.0.0.1:8000/history
 ```
 
-**Ответ:**
 ```json
 {
   "items": [
     {
       "id": "550e8400-e29b-41d4-a716-446655440000",
-      "timestamp": "2024-01-15T10:30:00",
-      "request_type": "text",
-      "request_summary": "Наша компания предлагает уникальные решения...",
-      "response_summary": "Компания позиционирует себя как надёжного партнёра..."
+      "timestamp": "2026-12-06T12:00:00",
+      "request_type": "parse",
+      "request_summary": "URL: https://example.com/",
+      "response_summary": "Страница содержит справочную информацию.",
+      "url": "https://example.com/",
+      "ai_automation": {
+        "offer_clarity_score": {
+          "score": null,
+          "reason": "В материале нет описания услуг по AI-автоматизации."
+        },
+        "use_cases": [],
+        "commercial_terms": [],
+        "case_evidence": [],
+        "questions_to_verify": []
+      }
     }
   ],
   "total": 1
 }
 ```
 
+У старых записей и результатов анализа текста или изображения поля `url` и `ai_automation` в истории могут быть `null`.
+
 ### 5. Очистка истории (`DELETE /history`)
 
-**Запрос:**
 ```bash
-curl -X DELETE "http://localhost:8000/history"
+curl -X DELETE http://127.0.0.1:8000/history
 ```
 
-**Ответ:**
 ```json
 {
   "success": true,
@@ -214,12 +260,10 @@ curl -X DELETE "http://localhost:8000/history"
 
 ### 6. Проверка здоровья (`GET /health`)
 
-**Запрос:**
 ```bash
-curl -X GET "http://localhost:8000/health"
+curl http://127.0.0.1:8000/health
 ```
 
-**Ответ:**
 ```json
 {
   "status": "healthy",
@@ -227,6 +271,8 @@ curl -X GET "http://localhost:8000/health"
   "version": "1.0.0"
 }
 ```
+
+Этот запрос проверяет доступность FastAPI. Для проверки доступа к Gemini отправьте запрос анализа.
 
 ---
 
@@ -248,7 +294,7 @@ curl -X GET "http://localhost:8000/health"
 Поддерживаемые форматы:
 - JPEG/JPG
 - PNG
-- GIF
+- GIF (анализируется первый кадр)
 - WebP
 
 **Что можно анализировать:**
@@ -258,20 +304,18 @@ curl -X GET "http://localhost:8000/health"
 - Креативы для социальных сетей
 - Логотипы и фирменный стиль
 
-**Максимальный размер:** 10MB (рекомендуется до 4MB для быстрой обработки)
+Эндпоинт принимает файл в поле `file` запроса `multipart/form-data` и проверяет MIME-тип. Сервер приложения не задаёт отдельный лимит размера файла. При отправке изображения действуют ограничения Gemini на входные данные.
 
 ### Парсинг веб-страниц
 
 Автоматически извлекаемые элементы:
 - `<title>` — заголовок страницы
 - `<h1>` — главный заголовок
-- Первый значимый `<p>` — первый абзац (минимум 50 символов)
+- Первый значимый `<p>` — первый абзац (более 50 символов)
+- До 32 000 символов видимого текста основной части страницы, включая заголовки, карточки и строки таблиц.
+- Скриншот видимой области. Если сделать его не удалось, Gemini анализирует собранный текст.
 
-**Особенности:**
-- Автоматическое добавление протокола `https://`
-- Следование редиректам
-- Таймаут: 10 секунд
-- User-Agent: Mozilla/5.0 (имитация браузера)
+Подборка URL для четырёх конкурентов находится в `settings.competitor_urls` в [backend/config.py](backend/config.py). Для проверки отправьте отдельный `POST /parse_demo` с полем `url` для каждой страницы. Сервис сохраняет URL после перехода, дату, резюме и полный `ai_automation` в истории успешных разборов.
 
 ---
 
@@ -299,6 +343,7 @@ curl -X GET "http://localhost:8000/health"
   unique_offers: string[]  // Уникальные предложения
   recommendations: string[] // Рекомендации
   summary: string          // Общее резюме
+  ai_automation: AIAutomationAnalysis
 }
 ```
 
@@ -310,17 +355,36 @@ curl -X GET "http://localhost:8000/health"
   visual_style_score: number    // Оценка 0-10
   visual_style_analysis: string // Анализ стиля
   recommendations: string[]     // Рекомендации
+  ai_automation: AIAutomationAnalysis
 }
 ```
+
+### Профиль AI-автоматизации
+
+В ответах анализа текста и изображения профиль доступен в `analysis.ai_automation`, при анализе сайта — в `data.analysis.ai_automation`, в сохранённой записи разбора — в `items[].ai_automation`. [Модели Pydantic](backend/models/schemas.py) задают точные типы полей.
+
+| Поле | Формат |
+|---|---|
+| `offer_clarity_score` | Объект с целым `score` от 0 до 10 или `null` и строкой `reason`. |
+| `use_cases` | Массив сценариев с полями `process`, `input`, `ai_role`, `integrations`, `output`. |
+| `commercial_terms` | Массив предложений с полями `service`, `price`, `timeline`, `pilot`, `support`, `source`. |
+| `case_evidence` | Массив заявлений с полями `claim`, `type`, `source`, `measurement_method`. |
+| `questions_to_verify` | Массив вопросов поставщику. |
+
+В объекте `price` доступны `type` (`from`, `fixed`, `range`, `average`, `hourly`), `amount`, `amount_to` (верхняя граница для диапазона), `currency` и `billing_period` (`one_time`, `hour`, `month`, `year`). Типы материала в `case_evidence.type` — `case_description`, `demo`, `estimate` и `reported_measurement`.
+
+При отсутствии сведений о цене, сроке или методе измерения возвращается `null`. Списки без данных возвращаются как `[]`.
 
 ### HistoryItem
 ```typescript
 {
   id: string              // UUID записи
-  timestamp: datetime     // Время запроса
+  timestamp: string       // Время запроса в формате ISO 8601
   request_type: string    // "text" | "image" | "parse"
   request_summary: string // Краткое описание запроса
   response_summary: string // Краткое описание ответа
+  url: string | null       // Адрес страницы для новых записей парсинга
+  ai_automation: AIAutomationAnalysis | null // Сохранённый профиль страницы
 }
 ```
 
@@ -330,10 +394,12 @@ curl -X GET "http://localhost:8000/health"
 
 | Код | Описание |
 |-----|----------|
-| 200 | Успешный запрос |
-| 400 | Некорректный запрос (неверный формат, короткий текст) |
-| 422 | Ошибка валидации данных |
-| 500 | Внутренняя ошибка сервера |
+| 200 | Ответ приложения. Для маршрутов анализа проверьте `success`: при сбое парсинга или Gemini вернутся `false` и строка `error`. |
+| 400 | Неподдерживаемый MIME-тип изображения. |
+| 422 | Ошибка валидации запроса. Например, текст короче 10 символов или отсутствует обязательное поле. |
+| 500 | Необработанная ошибка сервера. |
+
+При ответах Gemini `500`, `502`, `503` и `504` сервис делает до двух повторов с паузами 2 и 4 секунды.
 
 ---
 
@@ -343,33 +409,26 @@ curl -X GET "http://localhost:8000/health"
 
 | Переменная | Описание | По умолчанию |
 |------------|----------|--------------|
-| `PROXY_API_KEY` | API ключ [ProxyAPI](https://proxyapi.ru/) | - |
-| `OPENAI_MODEL` | Модель для текста | `gpt-4o-mini` |
-| `OPENAI_VISION_MODEL` | Модель для изображений | `gpt-4o-mini` |
-| `API_HOST` | Хост сервера | `0.0.0.0` |
+| `GEMINI_FREE_API_KEY` | Ключ Gemini Developer API | - |
+| `GEMINI_TEXT_MODEL` | Модель для текста и извлечённого содержимого страницы | — |
+| `GEMINI_VISION_MODEL` | Модель для изображений и скриншотов | — |
+| `API_HOST` | Адрес, на котором сервер слушает порт | `0.0.0.0` |
 | `API_PORT` | Порт сервера | `8000` |
+| `HISTORY_FILE` | Путь к JSON-файлу истории | `history.json` в корне проекта |
+| `MAX_HISTORY_ITEMS` | Лимит записей при сохранении новой записи | `10` |
+| `PARSER_TIMEOUT` | Лимит ожидания Selenium в секундах | `10` |
 
-### ProxyAPI
+### Gemini Developer API
 
-Проект использует [ProxyAPI](https://proxyapi.ru/) — OpenAI-совместимый API для России.
-- Без VPN и блокировок
-- Оплата в рублях
-- [Документация](https://proxyapi.ru/docs/openai-text-generation)
+Ключ можно создать в [Google AI Studio](https://aistudio.google.com/apikey). Пример файла настроек находится в `env.example.txt`.
 
 ### Настройки истории
 
-- Максимум записей: **10**
-- Файл хранения: `history.json`
-- Формат: JSON с UTF-8 кодировкой
+- При сохранении новой записи сервер оставляет последние `MAX_HISTORY_ITEMS` записей. `GET /history` читает текущий файл целиком.
+- Файл `HISTORY_FILE` хранится в UTF-8. Относительный путь отсчитывается от корня проекта.
 
 ---
 
 ## Безопасность
 
-⚠️ **Важно:**
-- Не храните API ключи в коде
-- Используйте `.env` файл для секретов
-- Добавьте `.env` в `.gitignore`
-- В продакшене используйте HTTPS
-- Настройте CORS для конкретных доменов
-
+Ключ Gemini хранится в корневом `.env`. Правила в [`.gitignore`](.gitignore) исключают этот файл, локальную историю, подборку `docs/` и результаты сборки из списка файлов для коммита. Для локального доступа с компьютера, на котором запущен сервер, используйте `http://127.0.0.1:8000`.

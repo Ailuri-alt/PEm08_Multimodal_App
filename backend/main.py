@@ -2,16 +2,17 @@
 Главный модуль FastAPI приложения
 Мониторинг конкурентов - MVP ассистент
 """
-import base64
 import time
 import logging
+
+if __name__ == "__main__":
+    raise SystemExit("Запустите сервер из корня проекта командой: python run.py")
+
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
-import uvicorn
-
-from backend.config import settings
+from backend.config import PROJECT_ROOT, settings
 from backend.models.schemas import (
     TextAnalysisRequest,
     TextAnalysisResponse,
@@ -21,12 +22,14 @@ from backend.models.schemas import (
     ParsedContent,
     HistoryResponse
 )
-from backend.services.openai_service import openai_service
+from backend.services.gemini_service import gemini_service
 from backend.services.parser_service import parser_service
 from backend.services.history_service import history_service
 
 # Логгер для API
 logger = logging.getLogger("competitor_monitor.api")
+
+FRONTEND_DIR = PROJECT_ROOT / "frontend"
 
 # Инициализация приложения
 logger.info("=" * 60)
@@ -85,8 +88,8 @@ async def startup_event():
     logger.info("🟢 СЕРВЕР ЗАПУЩЕН")
     logger.info(f"  Адрес: http://{settings.api_host}:{settings.api_port}")
     logger.info(f"  Документация: http://localhost:{settings.api_port}/docs")
-    logger.info(f"  Модель текста: {settings.openai_model}")
-    logger.info(f"  Модель vision: {settings.openai_vision_model}")
+    logger.info(f"  Модель текста: {settings.gemini_text_model}")
+    logger.info(f"  Модель vision: {settings.gemini_vision_model}")
     logger.info("=" * 60)
 
 
@@ -95,8 +98,10 @@ async def shutdown_event():
     """Закрытие ресурсов при остановке сервера"""
     logger.info("=" * 60)
     logger.info("🔴 ОСТАНОВКА СЕРВЕРА")
-    logger.info("  Закрытие Parser сервиса...")
-    await parser_service.close()
+    try:
+        await parser_service.close()
+    finally:
+        await gemini_service.close()
     logger.info("  ✓ Все ресурсы освобождены")
     logger.info("=" * 60)
 
@@ -107,7 +112,7 @@ async def shutdown_event():
 async def root():
     """Главная страница - отдаём фронтенд"""
     logger.debug("Запрос главной страницы")
-    return FileResponse("frontend/index.html")
+    return FileResponse(FRONTEND_DIR / "index.html")
 
 
 @app.post("/analyze_text", response_model=TextAnalysisResponse)
@@ -123,7 +128,7 @@ async def analyze_text(request: TextAnalysisRequest):
     try:
         start_time = time.time()
         
-        analysis = await openai_service.analyze_text(request.text)
+        analysis = await gemini_service.analyze_text(request.text)
         
         elapsed = time.time() - start_time
         logger.info(f"  ✓ Анализ завершён за {elapsed:.2f} сек")
@@ -181,13 +186,10 @@ async def analyze_image(file: UploadFile = File(...)):
         file_size_kb = len(content) / 1024
         logger.info(f"  Размер файла: {file_size_kb:.1f} KB")
         
-        image_base64 = base64.b64encode(content).decode('utf-8')
-        logger.info(f"  Base64 размер: {len(image_base64)} символов")
-        
         # Анализируем
         logger.info("  🔍 Отправка на анализ...")
-        analysis = await openai_service.analyze_image(
-            image_base64=image_base64,
+        analysis = await gemini_service.analyze_image(
+            image_bytes=content,
             mime_type=file.content_type
         )
         
@@ -233,62 +235,58 @@ async def parse_demo(request: ParseDemoRequest):
         # Открываем страницу в Chrome и делаем скриншот
         logger.info("  🔍 Запуск парсинга...")
         parse_start = time.time()
-        title, h1, first_paragraph, screenshot_bytes, error = await parser_service.parse_url(request.url)
+        page = await parser_service.parse_url(request.url)
         parse_elapsed = time.time() - parse_start
         logger.info(f"  ✓ Парсинг завершён за {parse_elapsed:.2f} сек")
         
-        if error:
-            logger.error(f"  ❌ Ошибка парсинга: {error}")
-            logger.info("=" * 50)
-            return ParseDemoResponse(
-                success=False,
-                error=error
-            )
-        
-        logger.info(f"  📌 Title: {title[:50] if title else 'N/A'}...")
-        logger.info(f"  📌 H1: {h1[:50] if h1 else 'N/A'}...")
-        logger.info(f"  📌 Screenshot: {len(screenshot_bytes) / 1024:.1f} KB" if screenshot_bytes else "  📌 Screenshot: N/A")
-        
-        # Конвертируем скриншот в base64
-        screenshot_base64 = parser_service.screenshot_to_base64(screenshot_bytes) if screenshot_bytes else None
+        if page.error:
+            logger.error("Ошибка парсинга: %s", page.error)
+            return ParseDemoResponse(success=False, error=page.error)
+
+        url = page.url or request.url
+        logger.info("Страница: %s, видимый текст: %s символов", page.title, len(page.page_text))
         
         # Анализируем сайт через Vision API (скриншот + контекст)
         logger.info("  🤖 Запуск AI анализа...")
         ai_start = time.time()
         
-        if screenshot_base64:
-            analysis = await openai_service.analyze_website_screenshot(
-                screenshot_base64=screenshot_base64,
-                url=request.url,
-                title=title,
-                h1=h1,
-                first_paragraph=first_paragraph
+        if page.screenshot_bytes:
+            analysis = await gemini_service.analyze_website_screenshot(
+                screenshot_bytes=page.screenshot_bytes,
+                url=url,
+                title=page.title,
+                h1=page.h1,
+                first_paragraph=page.first_paragraph,
+                page_text=page.page_text,
             )
         else:
-            logger.warning("  ⚠ Скриншот недоступен, fallback на текстовый анализ")
-            analysis = await openai_service.analyze_parsed_content(
-                title=title,
-                h1=h1,
-                paragraph=first_paragraph
+            logger.warning("Скриншот недоступен. Анализируем текст страницы.")
+            analysis = await gemini_service.analyze_parsed_content(
+                title=page.title,
+                h1=page.h1,
+                paragraph=page.first_paragraph,
+                page_text=page.page_text,
             )
         
         ai_elapsed = time.time() - ai_start
         logger.info(f"  ✓ AI анализ завершён за {ai_elapsed:.2f} сек")
         
         parsed_content = ParsedContent(
-            url=request.url,
-            title=title,
-            h1=h1,
-            first_paragraph=first_paragraph,
-            analysis=analysis
+            url=url,
+            title=page.title,
+            h1=page.h1,
+            first_paragraph=page.first_paragraph,
+            analysis=analysis,
         )
         
         # Сохраняем в историю
         logger.info("  💾 Сохранение в историю...")
         history_service.add_entry(
             request_type="parse",
-            request_summary=f"URL: {request.url}",
-            response_summary=analysis.summary[:100] if analysis.summary else f"Title: {title or 'N/A'}"
+            request_summary=f"URL: {url}",
+            response_summary=analysis.summary or f"Title: {page.title or 'N/A'}",
+            url=url,
+            ai_automation=analysis.ai_automation,
         )
         
         total_elapsed = time.time() - total_start
@@ -347,14 +345,5 @@ async def health_check():
 
 
 # Статические файлы для фронтенда
-app.mount("/static", StaticFiles(directory="frontend"), name="static")
+app.mount("/static", StaticFiles(directory=FRONTEND_DIR), name="static")
 logger.info("Статические файлы подключены: /static -> frontend/")
-
-
-if __name__ == "__main__":
-    uvicorn.run(
-        "backend.main:app",
-        host=settings.api_host,
-        port=settings.api_port,
-        reload=True
-    )
